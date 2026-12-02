@@ -193,27 +193,43 @@ class AppleMusicClient:
             self._rate_limit()
             resp = self.user_session.get(url)
             if resp.status_code != 200:
+                try:
+                    from .logger import setup_logger
+                    setup_logger().warning(f"拉取歌单曲目分页失败 (status={resp.status_code}, url={url})，已收集 {len(catalog_ids)} 首")
+                except Exception:
+                    pass
                 break
 
             data = resp.json()
             for item in data.get("data", []):
+                found_cat_id = None
                 # 1. 优先从 playParams 中提取公共曲库 catalogId（最标准可靠）
                 cat_id = item.get("attributes", {}).get("playParams", {}).get("catalogId")
                 if cat_id:
-                    catalog_ids.add(str(cat_id))
+                    found_cat_id = str(cat_id)
+                    catalog_ids.add(found_cat_id)
 
                 # 2. 备选：从 relationships 中提取 catalog id
                 catalog_info = item.get("relationships", {}).get("catalog", {}).get("data", [])
                 if catalog_info and catalog_info[0].get("id"):
-                    catalog_ids.add(str(catalog_info[0].get("id")))
+                    rel_id = str(catalog_info[0].get("id"))
+                    found_cat_id = found_cat_id or rel_id
+                    catalog_ids.add(rel_id)
 
-                # 3. 记录自身 library id 作为兜底
-                if item.get("id"):
+                # 3. 仅在无法提取到 catalogId 时，记录自身 library id 作为兜底，避免总数翻倍虚高
+                if not found_cat_id and item.get("id"):
                     catalog_ids.add(str(item.get("id")))
 
             next_path = data.get("next")
             if next_path:
-                url = f"{self.BASE_URL}{next_path}" if next_path.startswith("/") else next_path
+                if next_path.startswith("http"):
+                    url = next_path
+                elif next_path.startswith("/v1/"):
+                    url = f"https://api.music.apple.com{next_path}"
+                elif next_path.startswith("/"):
+                    url = f"{self.BASE_URL}{next_path}"
+                else:
+                    url = f"{self.BASE_URL}/{next_path}"
             else:
                 break
 
